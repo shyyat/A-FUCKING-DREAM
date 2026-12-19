@@ -277,6 +277,19 @@ local playerHealth = playerMaxHealth
 local playerInvulnerabilityTimer = 0
 local playerDead = false
 
+-- HEALING FLASK
+-- Keep flask state and helpers on one table. This avoids adding many more
+-- top-level locals to main.lua, which would exceed Lua's 200-local chunk limit.
+local healingFlask = {
+    charges = 0,
+    maxCharges = 3,
+    healAmount = 45,
+    drop = nil,
+    dropCreated = false,
+    unlocked = false,
+    pickupRange = 68
+}
+
 -- STAMINA: only attacks and jumps consume it. Walking/running are free.
 local playerMaxStamina = 100
 local playerStamina = playerMaxStamina
@@ -603,6 +616,228 @@ local function showNotification(heading, message, duration)
 end
 
 -- ==========================================
+-- HEALING FLASK
+-- ==========================================
+
+function healingFlask.createDrop(enemy)
+    if healingFlask.dropCreated or not enemy then
+        return false
+    end
+
+    healingFlask.dropCreated = true
+    healingFlask.drop = {
+        x = (tonumber(enemy.x) or 0) + (tonumber(enemy.width) or 0) / 2,
+        groundY = tonumber(enemy.groundY) or forestGroundY,
+        bobTimer = 0
+    }
+
+    showNotification("ITEM DROPPED", "Healing Flask", 3)
+    return true
+end
+
+function healingFlask.isPlayerNearDrop()
+    if currentScene ~= "bloodfang_forest"
+    or not healingFlask.drop
+    or not player.grounded then
+        return false
+    end
+
+    local playerCenter = player.x + player.width / 2
+    local playerFeet = player.y + player.height
+    local horizontalDistance = math.abs(playerCenter - healingFlask.drop.x)
+    local verticalDistance = math.abs(playerFeet - healingFlask.drop.groundY)
+
+    return horizontalDistance <= healingFlask.pickupRange
+        and verticalDistance <= 30
+end
+
+function healingFlask.tryPickup()
+    if not healingFlask.isPlayerNearDrop() then
+        return false
+    end
+
+    if healingFlask.charges >= healingFlask.maxCharges then
+        showNotification("FLASKS FULL", "You cannot carry more", 1.6)
+        return true
+    end
+
+    healingFlask.charges = math.min(
+        healingFlask.maxCharges,
+        healingFlask.charges + 1
+    )
+    healingFlask.unlocked = true
+    healingFlask.drop = nil
+
+    showNotification(
+        "ITEM ACQUIRED",
+        "Healing Flask  x" .. tostring(healingFlask.charges),
+        2.5
+    )
+    return true
+end
+
+function healingFlask.use()
+    if not healingFlask.unlocked or healingFlask.charges <= 0 then
+        return false
+    end
+
+    if playerHealth >= playerMaxHealth then
+        showNotification("HEALING FLASK", "Your health is already full", 1.5)
+        return false
+    end
+
+    local restored = math.min(
+        healingFlask.healAmount,
+        playerMaxHealth - playerHealth
+    )
+
+    playerHealth = math.min(playerMaxHealth, playerHealth + healingFlask.healAmount)
+    healingFlask.charges = math.max(0, healingFlask.charges - 1)
+
+    showNotification(
+        "HEALING FLASK",
+        "Restored " .. tostring(restored) .. " HP",
+        2
+    )
+    return true
+end
+
+function healingFlask.updateDrop(dt)
+    if healingFlask.drop then
+        healingFlask.drop.bobTimer = healingFlask.drop.bobTimer + dt
+    end
+end
+
+function healingFlask.drawDrop()
+    if currentScene ~= "bloodfang_forest" or not healingFlask.drop then
+        return
+    end
+
+    local drop = healingFlask.drop
+    local bob = math.sin(drop.bobTimer * 3.2) * 3
+    local x = drop.x
+    local y = drop.groundY - 25 + bob
+
+    -- A small pool of muted light gives the dropped item a readable silhouette.
+    love.graphics.setColor(0.68, 0.56, 0.34, 0.13)
+    love.graphics.ellipse("fill", x, drop.groundY - 3, 20, 5)
+    love.graphics.setColor(0.72, 0.61, 0.40, 0.18)
+    love.graphics.ellipse("fill", x, y - 3, 15, 20)
+
+    -- Bottle body, neck and cork are drawn procedurally so no extra asset is needed.
+    love.graphics.setColor(0.12, 0.17, 0.17, 1)
+    love.graphics.polygon("fill",
+        x - 4, y - 15,
+        x + 4, y - 15,
+        x + 4, y - 10,
+        x + 8, y - 6,
+        x + 8, y + 7,
+        x + 5, y + 11,
+        x - 5, y + 11,
+        x - 8, y + 7,
+        x - 8, y - 6,
+        x - 4, y - 10
+    )
+    love.graphics.setColor(0.68, 0.55, 0.31, 1)
+    love.graphics.rectangle("fill", x - 3, y - 21, 6, 7, 1, 1)
+    love.graphics.setColor(0.43, 0.31, 0.20, 1)
+    love.graphics.rectangle("fill", x - 4, y - 24, 8, 4, 1, 1)
+
+    love.graphics.setColor(0.69, 0.56, 0.31, 0.95)
+    love.graphics.polygon("fill",
+        x - 6, y + 2,
+        x + 6, y + 2,
+        x + 6, y + 7,
+        x + 4, y + 9,
+        x - 4, y + 9,
+        x - 6, y + 7
+    )
+    love.graphics.setColor(0.78, 0.76, 0.66, 0.95)
+    love.graphics.setLineWidth(1.5)
+    love.graphics.polygon("line",
+        x - 4, y - 15,
+        x + 4, y - 15,
+        x + 4, y - 10,
+        x + 8, y - 6,
+        x + 8, y + 7,
+        x + 5, y + 11,
+        x - 5, y + 11,
+        x - 8, y + 7,
+        x - 8, y - 6,
+        x - 4, y - 10
+    )
+    love.graphics.setLineWidth(1)
+
+    if healingFlask.isPlayerNearDrop() then
+        local prompt = healingFlask.charges >= healingFlask.maxCharges
+            and "FLASKS FULL"
+            or "E  PICK UP FLASK"
+        love.graphics.setFont(promptFont)
+        local promptWidth = promptFont:getWidth(prompt) + 18
+        love.graphics.setColor(0.025, 0.029, 0.033, 0.88)
+        love.graphics.rectangle(
+            "fill",
+            x - promptWidth / 2,
+            y - 54,
+            promptWidth,
+            22,
+            3,
+            3
+        )
+        love.graphics.setColor(0.86, 0.79, 0.64, 1)
+        love.graphics.printf(prompt, x - promptWidth / 2, y - 51, promptWidth, "center")
+    end
+
+    love.graphics.setColor(1, 1, 1, 1)
+end
+
+function healingFlask.drawIcon(x, y)
+    love.graphics.setColor(0.13, 0.18, 0.18, 1)
+    love.graphics.rectangle("fill", x + 5, y + 9, 13, 16, 4, 4)
+    love.graphics.rectangle("fill", x + 8, y + 3, 7, 8, 1, 1)
+    love.graphics.setColor(0.68, 0.55, 0.31, 1)
+    love.graphics.rectangle("fill", x + 7, y, 9, 4, 1, 1)
+    love.graphics.rectangle("fill", x + 7, y + 17, 9, 6, 2, 2)
+    love.graphics.setColor(0.78, 0.76, 0.66, 0.95)
+    love.graphics.rectangle("line", x + 5, y + 9, 13, 16, 4, 4)
+    love.graphics.setColor(1, 1, 1, 1)
+end
+
+function healingFlask.drawHUD()
+    if not healingFlask.unlocked then
+        return
+    end
+
+    local x = 16
+    local y = hudHealthStaminaArt and 110 or 153
+    local width = 150
+    local height = 34
+
+    love.graphics.setColor(0.025, 0.032, 0.041, 0.90)
+    love.graphics.rectangle("fill", x, y, width, height, 3, 3)
+    love.graphics.setColor(0.31, 0.34, 0.37, 0.95)
+    love.graphics.rectangle("line", x, y, width, height, 3, 3)
+
+    healingFlask.drawIcon(x + 7, y + 4)
+
+    love.graphics.setFont(hudHintFont)
+    love.graphics.setColor(0.81, 0.80, 0.75, 1)
+    love.graphics.print("HEALING FLASK", x + 31, y + 5)
+    love.graphics.setColor(0.88, 0.78, 0.55, 1)
+    love.graphics.printf(
+        "x" .. tostring(healingFlask.charges),
+        x + 108,
+        y + 5,
+        32,
+        "right"
+    )
+    love.graphics.setFont(promptFont)
+    love.graphics.setColor(0.58, 0.61, 0.61, 1)
+    love.graphics.print("F  USE", x + 32, y + 18)
+    love.graphics.setColor(1, 1, 1, 1)
+end
+
+-- ==========================================
 -- INVENTORY
 -- ==========================================
 
@@ -643,6 +878,10 @@ local inventoryItemInfo = {
     ["Letter"] = {
         category = "Key Items",
         description = "A letter entrusted to you by the King. Deliver it to the neighbouring King."
+    },
+    ["Healing Flask"] = {
+        category = "Items",
+        description = "A flask dropped by the Bloodfang Duelist. Restores up to 45 HP when used."
     }
 }
 
@@ -687,6 +926,16 @@ local function getInventoryEntries()
                         or "An item carried on your journey."
                 }
             end
+        end
+
+        -- Healing Flasks form a stack rather than separate inventory entries.
+        if category == "Items" and healingFlask.unlocked then
+            entries[#entries + 1] = {
+                name = "Healing Flask",
+                amount = healingFlask.charges,
+                kind = "CONSUMABLE",
+                description = inventoryItemInfo["Healing Flask"].description
+            }
         end
     end
 
@@ -1223,6 +1472,12 @@ local function applyAttackToEnemy(enemy)
 
     attackState.hasHit = true
     attackState.hitbox = nil
+
+    -- Only the main Bloodfang Duelist drops the first Healing Flask.
+    -- Ordinary bandits and any minions never reach this condition.
+    if defeated and enemy == duelist and not enemy.isMinion then
+        healingFlask.createDrop(enemy)
+    end
 
     triggerCameraShake(defeated and 6 or 4, defeated and 0.13 or 0.09)
     hitstopTimer = math.max(
@@ -2440,6 +2695,7 @@ function love.update(dt)
     -- Stamina regenerates while moving or standing still. Movement itself
     -- never consumes stamina; only successful attacks and jumps do.
     updateStamina(dt)
+    healingFlask.updateDrop(dt)
 
     local dx = 0
 
@@ -2818,7 +3074,7 @@ function love.keypressed(key)
     and not kingDialogueOpen
     and not destinationSelectionOpen then
         inventoryOpen = true
-        selectedInventoryCategory = hasItem("Letter") and 4 or 2
+        selectedInventoryCategory = healingFlask.unlocked and 2 or (hasItem("Letter") and 4 or 2)
         selectedInventoryItem = 1
         return
     end
@@ -2890,6 +3146,18 @@ function love.keypressed(key)
         end
 
         return
+    end
+
+    -- HEALING FLASK: F uses a charge; E collects the nearby Duelist drop.
+    if key == "f" and healingFlask.unlocked then
+        healingFlask.use()
+        return
+    end
+
+    if key == "e" and currentScene == "bloodfang_forest" then
+        if healingFlask.tryPickup() then
+            return
+        end
     end
 
     -- DOOR INTERACTION
@@ -3623,6 +3891,7 @@ local function drawPlayerHUD()
             hintY + 2
         )
 
+        healingFlask.drawHUD()
         love.graphics.setColor(1, 1, 1, 1)
         return
     end
@@ -3664,6 +3933,7 @@ local function drawPlayerHUD()
     )
     love.graphics.setFont(hudHintFont)
     love.graphics.print("I  INVENTORY", x + 14, y + 112)
+    healingFlask.drawHUD()
     love.graphics.setColor(1, 1, 1, 1)
 end
 
@@ -4268,6 +4538,9 @@ function love.draw()
         for _, wall in ipairs(forestWalls) do
             drawForestWall(wall)
         end
+
+        -- The Duelist's flask remains at the place where he fell.
+        healingFlask.drawDrop()
 
         -- WORLD ACTORS: draw enemies behind or in front by X position.
         for _, enemy in ipairs(bandits) do
